@@ -76,10 +76,27 @@ finish_report() {
   print_report "$code"
 }
 
+is_supported_ubuntu() {
+  [[ "${ID:-}" == ubuntu ]] || return 1
+  case "${VERSION_ID:-}" in
+    24.04|26.04) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+require_supported_ubuntu() {
+  local ID='' VERSION_ID='' PRETTY_NAME=''
+  [[ -r /etc/os-release ]] || fail 'Не удалось определить операционную систему.'
+  # shellcheck source=/dev/null
+  . /etc/os-release
+  is_supported_ubuntu || fail "Поддерживаются Ubuntu 24.04 и 26.04 LTS. Обнаружена: ${PRETTY_NAME:-неизвестная ОС}."
+}
+
 install_mode() {
 report_init
 [[ "$EUID" -eq 0 ]] || fail 'Запустите от root или через sudo.'
 [[ -t 0 ]] || fail 'Нужен интерактивный терминал для ввода SECRET_KEY и IP панели.'
+require_supported_ubuntu
 info 'Сначала введите параметры подключения Remnawave...'
 read -r -s -p 'Введите SECRET_KEY из панели Remnawave: ' SECRET_KEY
 printf '\n'
@@ -87,10 +104,6 @@ printf '\n'
 read -r -p 'Публичный IPv4 панели (доступ к API ноды, порт 2222): ' PANEL_IP
 
 
-[[ -r /etc/os-release ]] || fail 'Не удалось определить операционную систему.'
-# shellcheck source=/dev/null
-. /etc/os-release
-[[ "${ID:-}" == ubuntu && "${VERSION_ID:-}" == '24.04' ]] || fail 'Требуется Ubuntu 24.04 LTS.'
 [[ ! -e "$COMPOSE_FILE" && ! -e "$NODE_DIR/.env" && ! -e "$NODE_DIR/docker-compose.override.yml" ]] || fail 'Обнаружена существующая конфигурация RemnaNode; перезапись запрещена.'
 [[ ! -e "$ROTATE_FILE" ]] || fail "Файл $ROTATE_FILE уже существует; перезапись запрещена."
 
@@ -421,9 +434,7 @@ resume_mode() {
   report_init
   REPORT_MESSAGES[1]='Не обновлялись'
   [[ "$EUID" -eq 0 && -t 0 ]] || fail 'Требуется root и интерактивный терминал.'
-  [[ -r /etc/os-release ]] || fail 'Не удалось определить ОС.'
-  . /etc/os-release
-  [[ "${ID:-}" == ubuntu && "${VERSION_ID:-}" == '24.04' ]] || fail 'Требуется Ubuntu 24.04 LTS.'
+  require_supported_ubuntu
   [[ -f "$COMPOSE_FILE" ]] || fail "Конфигурация $COMPOSE_FILE отсутствует. Используйте пункт 1."
   for cmd in docker python3 ss ufw logrotate iptables-restore sysctl; do
     command -v "$cmd" >/dev/null 2>&1 || fail "Не найдена команда $cmd. Для завершения сначала установите необходимый пакет вручную."
@@ -617,7 +628,7 @@ audit_mode() {
   printf '\n========== АУДИТ REMNAWAVE NODE v0.2.9 ==========\n'
   if [[ -r /etc/os-release ]]; then
     . /etc/os-release
-    if [[ "${ID:-}" == ubuntu && "${VERSION_ID:-}" == '24.04' ]]; then mark OK 'Ubuntu 24.04 LTS'; else mark WARN "ОС: ${PRETTY_NAME:-неизвестна} (установка рассчитана на Ubuntu 24.04)"; fi
+    if is_supported_ubuntu; then mark OK "Ubuntu ${VERSION_ID} LTS"; else mark WARN "ОС: ${PRETTY_NAME:-неизвестна} (поддерживаются Ubuntu 24.04 и 26.04 LTS)"; fi
   else mark WARN 'Не удалось определить ОС'; fi
   if command -v docker >/dev/null 2>&1; then
     mark OK "Docker установлен ($(docker --version 2>/dev/null || echo unknown))"
