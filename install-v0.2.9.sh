@@ -56,8 +56,6 @@ print_report() {
     printf '  Ping IPv4       %s\n  API ноды        2222/TCP\n  Защита SSH      5 ошибок → блокировка на 24 часа\n' "$ping"
     printf '  BBR             Активен (fq)\n'
     printf '  ────────────────────────────────────────────────\n\n  ✓ Установка завершена\n\n'
-    printf '  ! Включите запись логов Xray в профиле панели.\n'
-    printf '  ! Блокировка ICMP может мешать PMTU Discovery и диагностике.\n'
     if [[ -f /var/run/reboot-required ]]; then printf '  ! Требуется перезагрузка Ubuntu.\n'; fi
   else
     printf '\n  ✗ Установка не завершена\n  Причина: %s\n' "${REPORT_ERROR:-Выполнение прервано (код $code).}"
