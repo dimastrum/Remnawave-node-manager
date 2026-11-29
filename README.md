@@ -4,11 +4,31 @@
 
 # Remnawave Node Manager
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-2ea44f?style=flat-square)](LICENSE)
+![Version](https://img.shields.io/badge/Version-v0.2.9%20Beta-7957d5?style=flat-square)
+![Ubuntu](https://img.shields.io/badge/Ubuntu-24.04%20%2F%2026.04-E95420?style=flat-square&logo=ubuntu&logoColor=white)
+![Bash](https://img.shields.io/badge/Shell-Bash-293137?style=flat-square&logo=gnubash&logoColor=white)
 
 Установка, восстановление и аудит RemnaNode — из одного терминального меню.
 
-**Ubuntu 24.04 / 26.04 LTS** · **Bash** · **v0.2.9 Beta**
+## 🧩 Технологический стек
+
+<p align="center">
+  <img alt="Remnawave" src="https://img.shields.io/badge/Remnawave-RemnaNode-635BFF?style=for-the-badge">
+  <img alt="Xray-core" src="https://img.shields.io/badge/Xray--core-0088CC?style=for-the-badge">
+  <img alt="Docker" src="https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white">
+  <img alt="Docker Compose" src="https://img.shields.io/badge/Docker_Compose-2496ED?style=for-the-badge&logo=docker&logoColor=white">
+  <img alt="Ubuntu" src="https://img.shields.io/badge/Ubuntu-E95420?style=for-the-badge&logo=ubuntu&logoColor=white">
+  <img alt="Bash" src="https://img.shields.io/badge/Bash-293137?style=for-the-badge&logo=gnubash&logoColor=white">
+</p>
+<p align="center">
+  <img alt="UFW" src="https://img.shields.io/badge/UFW-Firewall-0E7490?style=for-the-badge">
+  <img alt="Fail2Ban" src="https://img.shields.io/badge/Fail2Ban-SSH%20Protection-B45309?style=for-the-badge">
+  <img alt="Logrotate" src="https://img.shields.io/badge/Logrotate-Logs-64748B?style=for-the-badge">
+  <img alt="BBR" src="https://img.shields.io/badge/BBR%20%2B%20fq-TCP-2563EB?style=for-the-badge">
+</p>
+
+RemnaNode использует Xray-core; установщик управляет окружением Docker и системными настройками Ubuntu.
 
 ## 🚀 Быстрый запуск
 
