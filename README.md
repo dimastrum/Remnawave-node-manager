@@ -4,6 +4,8 @@
 
 # Remnawave Node Manager
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
 Установка, восстановление и аудит RemnaNode — из одного терминального меню.
 
 **Ubuntu 24.04 / 26.04 LTS** · **Bash** · **v0.2.9 Beta**
@@ -43,3 +45,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/dimastrum/Remnawave-node-man
 | **BBR + fq** | Последняя настройка перед итоговой проверкой; сохранение для загрузки системы |
 
 Аудит сам определяет IP панели по правилу UFW для **2222/TCP** и показывает краткую сводку портов. Если адрес не найден или их несколько — выводит предупреждение. UDP-сокеты `rw-core` отображаются одним счётчиком.
+
+## Лицензия
+
+Проект распространяется под лицензией [MIT](LICENSE). Copyright © 2026 dimastrum.
