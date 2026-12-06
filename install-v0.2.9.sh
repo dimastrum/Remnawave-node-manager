@@ -141,11 +141,33 @@ export REMNAWAVE_COMPOSE_FILE="$COMPOSE_FILE"
 # Build file without placing the secret in argv or in a secondary file.
 # The here-document contains only code; the key comes from the Bash variable via a pipe.
 printf '%s' "$SECRET_KEY" | python3 -c '
-import json,os,sys
-secret=sys.stdin.read()
-path=os.environ["REMNAWAVE_COMPOSE_FILE"]
-with open(path,"x",encoding="utf-8") as f:
-    f.write("services:\n  remnanode:\n    container_name: remnanode\n    hostname: remnanode\n    image: remnawave/node:latest\n    restart: always\n    network_mode: host\n    cap_add:\n      - NET_ADMIN\n    environment:\n      NODE_PORT: \"2222\"\n      SECRET_KEY: "+json.dumps(secret,ensure_ascii=True)+"\n    volumes:\n      - /var/log/remnanode:/var/log/remnanode\n")
+import json
+import os
+import sys
+
+secret = sys.stdin.read().replace("$", "$$")
+secret_entry = json.dumps("SECRET_KEY=" + secret, ensure_ascii=True)
+with open(os.environ["REMNAWAVE_COMPOSE_FILE"], "x", encoding="utf-8") as compose:
+    compose.write(
+        "services:\n"
+        "  remnanode:\n"
+        "    container_name: remnanode\n"
+        "    hostname: remnanode\n"
+        "    image: remnawave/node:latest\n"
+        "    network_mode: host\n"
+        "    restart: always\n"
+        "    cap_add:\n"
+        "      - NET_ADMIN\n"
+        "    ulimits:\n"
+        "      nofile:\n"
+        "        soft: 1048576\n"
+        "        hard: 1048576\n"
+        "    environment:\n"
+        "      - NODE_PORT=2222\n"
+        f"      - {secret_entry}\n"
+        "    volumes:\n"
+        "      - /var/log/remnanode:/var/log/remnanode\n"
+    )
 '
 chmod 600 "$COMPOSE_FILE"
 unset SECRET_KEY
