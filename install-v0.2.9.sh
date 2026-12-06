@@ -386,6 +386,197 @@ repair_net_admin() (
   [[ "$(docker inspect -f '{{.State.Running}}' remnanode)" == true ]] && container_has_net_admin
 )
 
+align_compose_mode() {
+  local docker_path
+  docker_path=$(type -P docker) || fail 'Docker не найден.'
+  command -v python3 >/dev/null 2>&1 || fail 'Для проверки Compose требуется Python 3.'
+  python3 - "$NODE_DIR" "$COMPOSE_FILE" "$docker_path" <<'PYREFERENCE'
+import copy
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+directory, path = map(Path, sys.argv[1:3])
+docker = sys.argv[3]
+limits = {"soft": 1048576, "hard": 1048576}
+net_admin = {"NET_ADMIN", "CAP_NET_ADMIN"}
+
+
+def capture(args):
+    result = subprocess.run(args, cwd=directory, text=True, capture_output=True)
+    if result.returncode:
+        raise SystemExit(f"Команда завершилась с ошибкой: {' '.join(args)}")
+    return result.stdout.strip()
+
+
+def compose(files=()):
+    return [docker, "compose", *[arg for file in files for arg in ("-f", str(file))]]
+
+
+def config(files=()):
+    return json.loads(capture([*compose(files), "config", "--format", "json"]))
+
+
+def node(model):
+    return model["services"]["remnanode"]
+
+
+def without_managed_settings(model):
+    result = copy.deepcopy(model)
+    settings = node(result)
+    caps = [cap for cap in settings.pop("cap_add", []) if cap not in net_admin]
+    other_limits = settings.pop("ulimits", {})
+    other_limits.pop("nofile", None)
+    if caps:
+        settings["cap_add"] = caps
+    if other_limits:
+        settings["ulimits"] = other_limits
+    return result
+
+
+def update_yaml(source, settings):
+    matches = list(re.finditer(r"(?m)^([ ]+)remnanode:[ ]*(?:#[^\n]*)?\n", source))
+    if len(matches) != 1:
+        raise SystemExit("В основном Compose нужен один обычный YAML-блок remnanode.")
+    match = matches[0]
+    depth = len(match[1])
+    end = match.end()
+    for line in source[end:].splitlines(keepends=True):
+        if line.strip() and not line.lstrip().startswith("#") and len(line) - len(line.lstrip(" ")) <= depth:
+            break
+        end += len(line)
+    block = source[match.end():end]
+    keys = list(re.finditer(r"(?m)^([ ]+)([a-zA-Z_][\w-]*):", block))
+    if not keys:
+        raise SystemExit("В YAML-блоке remnanode отсутствуют поля сервиса.")
+    padding = min((m[1] for m in keys), key=len)
+    caps = settings.get("cap_add", [])
+    other_limits = settings.get("ulimits", {})
+    updates = {}
+    if "NET_ADMIN" not in caps:
+        desired_caps = [cap for cap in caps if cap != "CAP_NET_ADMIN"] + ["NET_ADMIN"]
+        updates["cap_add"] = f"{padding}cap_add:\n" + "".join(
+            f"{padding}  - {json.dumps(cap) if cap != 'NET_ADMIN' else cap}\n" for cap in desired_caps
+        )
+    if other_limits.get("nofile") != limits:
+        updates["ulimits"] = (
+            f"{padding}ulimits:\n"
+            f"{padding}  nofile:\n"
+            f"{padding}    soft: 1048576\n"
+            f"{padding}    hard: 1048576\n"
+        ) + "".join(
+            f"{padding}  {json.dumps(key)}: {json.dumps(value)}\n"
+            for key, value in other_limits.items() if key != "nofile"
+        )
+    for key, value in updates.items():
+        fields = list(re.finditer(rf"(?m)^{padding}([a-zA-Z_][\w-]*):", block))
+        for index, field in enumerate(fields):
+            if field[1] == key:
+                following = fields[index + 1].start() if index + 1 < len(fields) else len(block)
+                block = block[:field.start()] + value + block[following:]
+                break
+        else:
+            marker = next((field.start() for field in fields if field[1] == "environment"), len(block))
+            if marker == len(block) and block and not block.endswith("\n"):
+                block += "\n"
+                marker += 1
+            block = block[:marker] + value + block[marker:]
+    return source[:match.end()] + block + source[end:]
+
+
+if not path.is_file() or path.is_symlink():
+    raise SystemExit(f"Ожидался обычный файл Compose: {path}.")
+
+override = directory / "docker-compose.override.yml"
+overrides = [override] if override.is_file() else []
+files = [path, *overrides]
+current = config()
+if current != config(files):
+    raise SystemExit("Набор Compose-файлов отличается от ожидаемого. Основной файл оставлен как есть.")
+
+container_id = capture([*compose(files), "ps", "-a", "-q", "remnanode"])
+if not container_id or "\n" in container_id:
+    raise SystemExit("Compose должен видеть ровно один существующий контейнер remnanode.")
+
+inspect_format = "{{.State.Running}}|{{.Image}}|{{json .HostConfig.CapAdd}}|{{json .HostConfig.Ulimits}}"
+
+
+def inspect(container):
+    running, image, caps, ulimits = capture(
+        [docker, "inspect", "-f", inspect_format, container]
+    ).split("|")
+    return running == "true", image, json.loads(caps) or [], json.loads(ulimits) or []
+
+
+def applied(caps, ulimits):
+    return bool(net_admin.intersection(caps)) and any(
+        item["Name"] == "nofile" and item["Soft"] == limits["soft"] and item["Hard"] == limits["hard"]
+        for item in ulimits
+    )
+
+
+running, image, caps, ulimits = inspect(container_id)
+recreate = running and not applied(caps, ulimits)
+if recreate:
+    local_image = capture([docker, "image", "inspect", "-f", "{{.Id}}", node(current)["image"]])
+    if local_image != image:
+        raise SystemExit("Локальный тег Compose указывает на другой образ. Контейнер оставлен как есть.")
+
+source = path.read_text(encoding="utf-8")
+updated = update_yaml(source, node(config([path])))
+with tempfile.NamedTemporaryFile(
+    mode="w", encoding="utf-8", prefix=".compose-reference-", dir=directory, delete=False
+) as tmp:
+    tmp.write(updated)
+    stage = Path(tmp.name)
+
+try:
+    candidate = config([stage, *overrides])
+    target = node(candidate)
+    if not net_admin.intersection(target.get("cap_add", [])) or target.get("ulimits", {}).get("nofile") != limits:
+        raise SystemExit("Итоговый Compose не применяет настройки эталона. Проверьте override.")
+    if without_managed_settings(current) != without_managed_settings(candidate):
+        raise SystemExit("Проверка обнаружила другие изменения в Compose. Основной файл оставлен как есть.")
+    if source != updated:
+        if path.read_text(encoding="utf-8") != source:
+            raise SystemExit("Compose-файл изменился во время проверки. Запустите пункт повторно.")
+        original_stat = path.stat()
+        os.chown(stage, original_stat.st_uid, original_stat.st_gid)
+        os.chmod(stage, stat.S_IMODE(original_stat.st_mode))
+        os.replace(stage, path)
+        print(f"Обновлён {path}.", flush=True)
+finally:
+    stage.unlink(missing_ok=True)
+
+if not running:
+    print("Контейнер остановлен. Новые настройки применятся при следующем docker compose up -d.")
+elif not recreate:
+    print("Настройки уже действуют. Пересоздание не требуется.")
+else:
+    unit = "remnanode-compose-reference"
+    print("Пересоздаём remnanode через systemd. Подключения кратко прервутся.", flush=True)
+    try:
+        subprocess.run(
+            ["systemd-run", "--wait", "--collect", "--service-type=exec", f"--unit={unit}",
+             f"--working-directory={directory}", *compose(files), "--project-name", current["name"],
+             "up", "-d", "--force-recreate", "--no-deps", "--pull", "never", "--no-build", "remnanode"],
+            cwd=directory, check=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        raise SystemExit(f"Проверьте журнал: journalctl -u {unit} -n 40 --no-pager")
+    new_id = capture([*compose(files), "ps", "-q", "remnanode"])
+    running, new_image, caps, ulimits = inspect(new_id)
+    if not running or new_image != image or not applied(caps, ulimits):
+        raise SystemExit("Проверка запущенного контейнера не подтвердила параметры эталона.")
+    print("RemnaNode работает с NET_ADMIN и nofile 1048576/1048576.")
+PYREFERENCE
+}
+
 verify_installation() {
 configure_bbr
 info 'ШАГ 10/10 — Итоговая проверка...'
@@ -923,6 +1114,7 @@ render_menu() {
   menu_row '  1  Установить ноду' "  $UI_BOLD${UI_BLUE}1$UI_RESET  Установить ноду"
   menu_row '  2  Проверить ноду и NET_ADMIN' "  $UI_BOLD${UI_BLUE}2$UI_RESET  Проверить ноду и NET_ADMIN"
   menu_row '  3  Продолжить установку' "  $UI_BOLD${UI_BLUE}3$UI_RESET  Продолжить установку"
+  menu_row '  4  Привести Compose к эталону' "  $UI_BOLD${UI_BLUE}4$UI_RESET  Привести Compose к эталону"
   menu_row ''
   menu_row '  0  Выход' "  ${UI_GRAY}0  Выход$UI_RESET"
   menu_row ''
@@ -1004,6 +1196,7 @@ case "$choice" in
   1) install_mode ;;
   2) audit_mode ;;
   3) resume_mode ;;
+  4) align_compose_mode ;;
   0) exit 0 ;;
   *) fail 'Неверный пункт меню.' ;;
 esac
