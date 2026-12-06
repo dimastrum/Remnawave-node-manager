@@ -145,7 +145,7 @@ import json,os,sys
 secret=sys.stdin.read()
 path=os.environ["REMNAWAVE_COMPOSE_FILE"]
 with open(path,"x",encoding="utf-8") as f:
-    f.write("services:\n  remnanode:\n    container_name: remnanode\n    hostname: remnanode\n    image: remnawave/node:latest\n    restart: always\n    network_mode: host\n    environment:\n      NODE_PORT: \"2222\"\n      SECRET_KEY: "+json.dumps(secret,ensure_ascii=True)+"\n    volumes:\n      - /var/log/remnanode:/var/log/remnanode\n")
+    f.write("services:\n  remnanode:\n    container_name: remnanode\n    hostname: remnanode\n    image: remnawave/node:latest\n    restart: always\n    network_mode: host\n    cap_add:\n      - NET_ADMIN\n    environment:\n      NODE_PORT: \"2222\"\n      SECRET_KEY: "+json.dumps(secret,ensure_ascii=True)+"\n    volumes:\n      - /var/log/remnanode:/var/log/remnanode\n")
 '
 chmod 600 "$COMPOSE_FILE"
 unset SECRET_KEY
@@ -159,7 +159,8 @@ configure_security
 info 'ШАГ 7/10 — Загрузка образа и запуск RemnaNode...'
 (cd "$NODE_DIR" && docker compose pull && docker compose up -d)
 (cd "$NODE_DIR" && docker compose ps)
-report_done 7 'Запущена'
+container_has_net_admin || fail 'Контейнер remnanode запущен без NET_ADMIN. Проверьте cap_add в Docker Compose.'
+report_done 7 'Запущена с NET_ADMIN'
 
 info 'ШАГ 8/10 — Проверка TCP-соединения с панелью после настройки UFW (до 60 секунд)...'
 if ! check_panel_connection "$PANEL_IP" 60; then
@@ -304,6 +305,12 @@ report_done 5 'Включён'
 info 'ШАГ 6/10 — Включение защиты SSH через Fail2Ban...'
 configure_fail2ban
 report_done 6 'Включена'
+}
+
+container_has_net_admin() {
+  local capabilities
+  capabilities=$(docker inspect -f '{{range .HostConfig.CapAdd}}{{println .}}{{end}}' remnanode 2>/dev/null) || return 1
+  grep -Exq '(CAP_)?NET_ADMIN' <<< "$capabilities"
 }
 
 verify_installation() {
@@ -642,7 +649,16 @@ audit_mode() {
   if command -v docker >/dev/null 2>&1; then
     local state
     state=$(docker inspect -f '{{.State.Status}}' remnanode 2>/dev/null || true)
-    if [[ "$state" == running ]]; then mark OK 'RemnaNode запущена'; else mark FAIL "Состояние RemnaNode: ${state:-не найден}"; fi
+    if [[ "$state" == running ]]; then
+      mark OK 'RemnaNode запущена'
+      if container_has_net_admin; then
+        mark OK 'NET_ADMIN добавлен контейнеру RemnaNode'
+      else
+        mark WARN 'В cap_add контейнера RemnaNode нет NET_ADMIN. Для онлайна добавьте NET_ADMIN в Compose и пересоздайте контейнер.'
+      fi
+    else
+      mark FAIL "Состояние RemnaNode: ${state:-не найден}"
+    fi
     # TCP state is more reliable than a log line that may have aged out.
     # The panel IP is detected below from the UFW rule for 2222/tcp.
     local mount
