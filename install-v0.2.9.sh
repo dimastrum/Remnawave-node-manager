@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Remnawave Node Manager v0.2.9 — установка и аудит без изменений
+# Remnawave Node Manager v0.2.9 — установка, аудит и настройка NET_ADMIN
 set -Eeuo pipefail
 umask 077
 readonly NODE_DIR=/opt/remnanode
@@ -312,6 +312,57 @@ container_has_net_admin() {
   capabilities=$(docker inspect -f '{{range .HostConfig.CapAdd}}{{println .}}{{end}}' remnanode 2>/dev/null) || return 1
   grep -Exq '(CAP_)?NET_ADMIN' <<< "$capabilities"
 }
+
+compose_has_net_admin() {
+  docker compose config --format json | python3 -c '
+import json, sys
+
+node = json.load(sys.stdin)["services"]["remnanode"]
+sys.exit(not any(cap in ("NET_ADMIN", "CAP_NET_ADMIN") for cap in node.get("cap_add", [])))
+'
+}
+
+repair_net_admin() (
+  local container_id compose_id image running_image_id local_image_id
+  local override_file=docker-compose.override.yml
+  cd "$NODE_DIR" || return 1
+  command -v python3 >/dev/null 2>&1 || { info 'Для проверки Compose требуется Python 3.'; return 1; }
+  docker compose config -q || return 1
+  container_id=$(docker inspect -f '{{.Id}}' remnanode) || return 1
+  compose_id=$(docker compose ps -q remnanode) || return 1
+  if [[ -z "$compose_id" || "$container_id" != "$compose_id"* ]]; then
+    info "Сервис remnanode из $NODE_DIR не соответствует запущенному контейнеру."
+    return 1
+  fi
+
+  image=$(docker compose config --images remnanode) || return 1
+  running_image_id=$(docker inspect -f '{{.Image}}' remnanode) || return 1
+  local_image_id=$(docker image inspect -f '{{.Id}}' "$image") || return 1
+  if [[ "$local_image_id" != "$running_image_id" ]]; then
+    info 'Локальный образ из Compose отличается от запущенного. Проверьте тег образа перед пересозданием.'
+    return 1
+  fi
+
+  if ! compose_has_net_admin; then
+    if [[ -e "$override_file" || -L "$override_file" ]]; then
+      info "Добавьте NET_ADMIN в существующий $override_file и повторите проверку."
+      return 1
+    fi
+    if ! (set -o noclobber; printf '%s\n' 'services:' '  remnanode:' '    cap_add:' '      - NET_ADMIN' > "$override_file"); then
+      info "Не удалось создать $override_file."
+      return 1
+    fi
+    if ! compose_has_net_admin; then
+      rm -- "$override_file"
+      info 'Docker Compose не применил override с NET_ADMIN.'
+      return 1
+    fi
+  fi
+
+  info 'Пересоздаём только remnanode с NET_ADMIN. Подключения к этой ноде кратко прервутся.'
+  docker compose up -d --force-recreate --no-deps --pull never --no-build remnanode || return 1
+  [[ "$(docker inspect -f '{{.State.Running}}' remnanode)" == true ]] && container_has_net_admin
+)
 
 verify_installation() {
 configure_bbr
@@ -627,7 +678,7 @@ else:
 PYPORTS
 }
 
-# Audit reads configuration and runtime state only. No installation, restart, reload or file writes.
+# Audit repairs missing NET_ADMIN on a running node before checking its other settings.
 audit_mode() {
   PASS=0 WARN=0 FAIL=0
   printf '\n========== АУДИТ REMNAWAVE NODE v0.2.9 ==========\n'
@@ -653,8 +704,10 @@ audit_mode() {
       mark OK 'RemnaNode запущена'
       if container_has_net_admin; then
         mark OK 'NET_ADMIN добавлен контейнеру RemnaNode'
+      elif repair_net_admin; then
+        mark OK 'RemnaNode пересоздана с NET_ADMIN'
       else
-        mark WARN 'В cap_add контейнера RemnaNode нет NET_ADMIN. Для онлайна добавьте NET_ADMIN в Compose и пересоздайте контейнер.'
+        mark FAIL 'Не удалось включить NET_ADMIN для RemnaNode. См. сообщение выше.'
       fi
     else
       mark FAIL "Состояние RemnaNode: ${state:-не найден}"
@@ -777,7 +830,6 @@ PYCHECK
   else mark WARN 'Для сводки портов нужны ss (iproute2) и Python 3'; fi
   printf '\n========== ИТОГ АУДИТА ==========\n'
   printf 'УСПЕШНО: %s | ПРЕДУПРЕЖДЕНИЯ: %s | ОШИБКИ: %s\n' "$PASS" "$WARN" "$FAIL"
-  printf 'Режим аудита не изменяет файлы, службы и правила файрвола.\n'
 
 }
 
@@ -847,7 +899,7 @@ render_menu() {
   menu_border '├' '┤'
   menu_row ''
   menu_row '  1  Установить ноду' "  $UI_BOLD${UI_BLUE}1$UI_RESET  Установить ноду"
-  menu_row '  2  Проверить ноду' "  $UI_BOLD${UI_BLUE}2$UI_RESET  Проверить ноду"
+  menu_row '  2  Проверить ноду и NET_ADMIN' "  $UI_BOLD${UI_BLUE}2$UI_RESET  Проверить ноду и NET_ADMIN"
   menu_row '  3  Продолжить установку' "  $UI_BOLD${UI_BLUE}3$UI_RESET  Продолжить установку"
   menu_row ''
   menu_row '  0  Выход' "  ${UI_GRAY}0  Выход$UI_RESET"
